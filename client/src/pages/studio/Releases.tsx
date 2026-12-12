@@ -17,7 +17,7 @@ export const statusBadge: Record<Release["status"], { text: string; tone: "neutr
   published: { text: "опубликован", tone: "green" },
 };
 
-export const genres = ["Электроника", "Эмбиент", "Поп", "Рок", "Хип-хоп", "Джаз", "Классика", "Фолк", "Лоу-фай", "Саундтрек"];
+export const genres = ["Электроника", "Эмбиент", "Поп", "Рок", "Хип-хоп", "Рэп", "Джаз", "Классика", "Фолк", "Лоу-фай", "Саундтрек"];
 
 export function Releases() {
   const user = useAuth((s) => s.user)!;
