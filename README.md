@@ -7,7 +7,7 @@
 
 Репозиторий: https://github.com/samai-stack/lyra-music-streaming
 
-Весь стек — **22 контейнера** — поднимается одной командой `docker compose up -d --build`.
+Весь стек (23 рабочих контейнера и 3 одноразовых init-контейнера) поднимается одной командой `docker compose up -d --build`.
 
 ---
 
