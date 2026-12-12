@@ -261,7 +261,9 @@ def main():
         must(req("POST", "/v1/subscriptions", {"plan_id": "premium", "payment_method": "mock_ok"}, pt,
                  {"Idempotency-Key": "seed-premium-v1"}), "подписка Премиум (через payment-mock)")
 
-    out = {"album_id": album["id"], "artist_id": artist_id, "track_ids": track_ids}
+    out = {"album_id": album["id"], "artist_id": artist_id, "track_ids": track_ids,
+           # запросы для теста поиска: «Ночной» в английской раскладке и транслитом
+           "search": {"layout": "Yjxyjq", "layout_variant": "ночной", "translit": "nochnoy"}}
     json.dump(out, open(os.path.join(HERE, "demo_ids.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print("Готово:", out)
 

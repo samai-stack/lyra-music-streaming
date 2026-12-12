@@ -42,6 +42,9 @@ ENV = _env()
 DEMO_PATH = os.path.join(ROOT, "seed", "demo_ids.json")
 DEMO = json.load(open(DEMO_PATH, encoding="utf-8")) if os.path.exists(DEMO_PATH) else None
 needs_seed = unittest.skipUnless(DEMO, "нет seed/demo_ids.json — сначала python seed/seed.py")
+# Запросы для проверки поиска: слово из демо-релиза в другой раскладке и транслитом.
+# seed пишет их в demo_ids.json; по умолчанию — для релиза из seed («Ночной поезд»).
+SEARCH = {"layout": "Yjxyjq", "layout_variant": "ночной", "translit": "nochnoy", **((DEMO or {}).get("search") or {})}
 
 
 class Resp:
@@ -305,21 +308,22 @@ class T05CatalogSearch(unittest.TestCase):
     def test_album(self):
         r = call("GET", f"/v1/albums/{DEMO['album_id']}")
         self.assertEqual(r.status, 200)
-        self.assertEqual(len(r.json["tracks"]), 3)
+        self.assertEqual(len(r.json["tracks"]), len(DEMO["track_ids"]))
 
     def test_search_plain(self):
-        r = call("GET", "/v1/search?" + urllib.parse.urlencode({"q": "Первые шаги", "type": "album"}))
+        title = call("GET", f"/v1/albums/{DEMO['album_id']}").json["title"]
+        r = call("GET", "/v1/search?" + urllib.parse.urlencode({"q": title, "type": "album"}))
         self.assertEqual(r.status, 200, r)
         self.assertTrue(any(a.get("id") == DEMO["album_id"] for a in r.json["albums"]), r)
 
     def test_search_wrong_layout_and_translit(self):
-        # «Ночной» набранное в английской раскладке
-        r = call("GET", "/v1/search?q=Yjxyjq&type=track")
+        # слово из демо-релиза, набранное в другой раскладке (например, «Ночной» как «Yjxyjq»)
+        r = call("GET", "/v1/search?" + urllib.parse.urlencode({"q": SEARCH["layout"], "type": "track"}))
         self.assertEqual(r.status, 200)
-        self.assertTrue(any("ночной" in v.lower() for v in r.json["variants"]), r.json["variants"])
-        self.assertTrue(r.json["tracks"], "трек «Ночной поезд» должен находиться в другой раскладке")
-        r = call("GET", "/v1/search?q=nochnoy&type=track")
-        self.assertTrue(r.json["tracks"], "должен находиться транслитом")
+        self.assertTrue(any(SEARCH["layout_variant"] in v.lower() for v in r.json["variants"]), r.json["variants"])
+        self.assertTrue(any(t["id"] in DEMO["track_ids"] for t in r.json["tracks"]), "трек должен находиться в другой раскладке")
+        r = call("GET", "/v1/search?" + urllib.parse.urlencode({"q": SEARCH["translit"], "type": "track"}))
+        self.assertTrue(any(t["id"] in DEMO["track_ids"] for t in r.json["tracks"]), "трек должен находиться транслитом")
 
     def test_search_empty_query(self):
         self.assertEqual(call("GET", "/v1/search?q=").status, 400)
