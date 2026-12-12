@@ -1,0 +1,22 @@
+entryPoints:
+  web:
+    address: ":8000"
+    transport:
+      respondingTimeouts:
+        readTimeout: 0   # SSE-поток уведомлений держит соединение открытым
+        writeTimeout: 0
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+api:
+  dashboard: true
+  insecure: true
+ping: {}
+# Метрики шлюза для Prometheus (gateway:8080/metrics): RPS и ошибки на входе
+metrics:
+  prometheus:
+    addRoutersLabels: true
+accessLog: {}
+log:
+  level: INFO

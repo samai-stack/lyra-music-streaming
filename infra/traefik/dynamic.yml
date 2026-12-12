@@ -1,0 +1,102 @@
+# API Gateway (этап 4): единая точка входа, проверка JWT, лимиты, маршрутизация.
+# JWT проверяет forward-auth (сервис auth, /internal/verify): он же считает лимиты
+# запросов в Redis и передаёт сервисам user_id, роль, тариф и страну заголовками.
+http:
+  middlewares:
+    # Клиент не может подделать заголовки личности: стираем их до проверки токена.
+    strip-identity:
+      headers:
+        customRequestHeaders:
+          X-User-Id: ""
+          X-User-Role: ""
+          X-User-Plan: ""
+          X-User-Country: ""
+          X-User-Artist: ""
+          X-User-Label: ""
+    cors:
+      headers:
+        accessControlAllowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+        accessControlAllowHeaders: ["Authorization", "Content-Type", "Idempotency-Key", "X-Request-Signature", "X-Device-Id", "X-Request-Id"]
+        accessControlExposeHeaders: ["Retry-After", "X-Request-Id"]
+        accessControlAllowOriginListRegex: [".*"]
+        accessControlMaxAge: 600
+        addVaryHeader: true
+    gw-auth:
+      forwardAuth:
+        address: "http://auth:8080/internal/verify"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - X-User-Id
+          - X-User-Role
+          - X-User-Plan
+          - X-User-Country
+          - X-User-Artist
+          - X-User-Label
+          - X-Request-Id
+    gw:
+      chain:
+        middlewares: [cors, strip-identity, gw-auth]
+
+  routers:
+    auth:
+      rule: "PathPrefix(`/v1/auth`) || Path(`/v1/me`) || PathPrefix(`/v1/admin/users`)"
+      service: auth
+      middlewares: [gw]
+      priority: 10
+    subscription:
+      rule: "PathPrefix(`/v1/subscriptions`) || PathPrefix(`/v1/plans`) || PathPrefix(`/v1/admin/plans`) || PathPrefix(`/v1/me/subscription`)"
+      service: subscription
+      middlewares: [gw]
+      priority: 10
+    catalog:
+      rule: "PathPrefix(`/v1/tracks`) || PathPrefix(`/v1/albums`) || PathPrefix(`/v1/artists`) || PathPrefix(`/v1/admin/moderation`) || PathPrefix(`/v1/admin/releases`) || PathPrefix(`/v1/admin/tracks`) || PathPrefix(`/v1/genres`)"
+      service: catalog
+      middlewares: [gw]
+      priority: 10
+    stats:
+      rule: "PathRegexp(`^/v1/artists/[^/]+/stats`) || PathPrefix(`/v1/labels`) || PathPrefix(`/v1/admin/fraud`) || PathPrefix(`/v1/admin/royalties`)"
+      service: stats
+      middlewares: [gw]
+      priority: 100
+    recommendations:
+      rule: "Path(`/v1/me/home`) || PathRegexp(`^/v1/tracks/[^/]+/similar`) || PathPrefix(`/v1/admin/recommendations`)"
+      service: recommendations
+      middlewares: [gw]
+      priority: 100
+    search:
+      rule: "PathPrefix(`/v1/search`)"
+      service: search
+      middlewares: [gw]
+      priority: 10
+    playback:
+      rule: "PathPrefix(`/v1/playback`) || PathPrefix(`/v1/offline`) || Path(`/v1/me/player`)"
+      service: playback
+      middlewares: [gw]
+      priority: 10
+    library:
+      rule: "PathPrefix(`/v1/playlists`) || PathPrefix(`/v1/me/likes`) || PathPrefix(`/v1/me/follows`) || PathPrefix(`/v1/me/playlists`) || PathPrefix(`/v1/shared`)"
+      service: library
+      middlewares: [gw]
+      priority: 10
+    upload:
+      rule: "PathPrefix(`/v1/releases`)"
+      service: upload
+      middlewares: [gw]
+      priority: 10
+    notification:
+      rule: "PathPrefix(`/v1/me/devices`) || PathPrefix(`/v1/me/notifications`)"
+      service: notification
+      middlewares: [gw]
+      priority: 10
+
+  services:
+    auth:            { loadBalancer: { servers: [{ url: "http://auth:8080" }] } }
+    subscription:    { loadBalancer: { servers: [{ url: "http://subscription:8080" }] } }
+    catalog:         { loadBalancer: { servers: [{ url: "http://catalog:8080" }] } }
+    stats:           { loadBalancer: { servers: [{ url: "http://stats:8080" }] } }
+    recommendations: { loadBalancer: { servers: [{ url: "http://recommendations:8080" }] } }
+    search:          { loadBalancer: { servers: [{ url: "http://search:8080" }] } }
+    playback:        { loadBalancer: { servers: [{ url: "http://playback:8080" }] } }
+    library:         { loadBalancer: { servers: [{ url: "http://library:8080" }] } }
+    upload:          { loadBalancer: { servers: [{ url: "http://upload:8080" }] } }
+    notification:    { loadBalancer: { servers: [{ url: "http://notification:8080" }] } }

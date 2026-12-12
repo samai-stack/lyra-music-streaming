@@ -1,0 +1,21 @@
+# Секреты и локальные настройки (шаблон — .env.example)
+.env
+.claude/settings.local.json
+
+# Зависимости и сборки
+client/node_modules/
+client/dist/
+client/release/
+*.exe
+
+# Личные локальные данные (не часть демо)
+seed/local/
+seed/demo_ids.json
+
+# Python / IDE / ОС
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

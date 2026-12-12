@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+/*
+  Палитра Lyra. Весь интерфейс берёт цвета только отсюда:
+  accent-*  основной акцент (кнопка «играть», прогресс, активные элементы);
+  accent2-* второй цвет (свечение фона, градиенты обложек);
+  surface/glass  фон и стеклянные панели.
+  Чтобы сменить гамму, достаточно поменять значения ниже.
+*/
+@theme {
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  --color-brand: #e040fb; /* цвет знака логотипа */
+
+  /* основной акцент: неоновая фуксия */
+  --color-accent: #d946ef;
+  --color-accent-hover: #e879f9;
+  --color-accent-200: #f5d0fe;
+  --color-accent-300: #f0abfc;
+  --color-accent-400: #e879f9;
+  --color-accent-500: #d946ef;
+  --color-accent-600: #c026d3;
+  --color-accent-700: #a21caf;
+  --color-accent-800: #86198f;
+  --color-accent-900: #4a0e52;
+  --color-on-accent: #ffffff; /* текст и иконки на акцентной заливке */
+
+  /* второй цвет: фиолетовое свечение */
+  --color-accent2-400: #a78bfa;
+  --color-accent2-500: #8b5cf6;
+  --color-accent2-600: #7c3aed;
+  --color-accent2-700: #6d28d9;
+  --color-accent2-800: #4c1d95;
+
+  /* третье свечение фона справа: малиновый */
+  --color-glow-warm: #e11d48;
+
+  --color-canvas: #08080b;
+  --color-surface: #141418;
+  --color-surface-2: #1c1c22;
+  --color-surface-3: #26262e;
+}
+
+html, body, #root { height: 100%; }
+body { overflow: hidden; background: var(--color-canvas); }
+
+/* Уважение к системной настройке «уменьшить движение» */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+}
+
+/* Тонкие полосы прокрутки в стиле плеера */
+* { scrollbar-width: thin; scrollbar-color: #3f3f46 transparent; }
+
+input[type="range"] { accent-color: var(--color-accent); }
+
+/* Фон приложения: тёмный холст с мягким свечением двух цветов палитры */
+.app-backdrop {
+  background:
+    radial-gradient(60% 50% at 20% -10%, color-mix(in srgb, var(--color-accent2-700) 45%, transparent), transparent 70%),
+    radial-gradient(45% 65% at 105% 35%, color-mix(in srgb, var(--color-glow-warm) 32%, transparent), transparent 70%),
+    radial-gradient(35% 45% at 70% 0%, color-mix(in srgb, var(--color-accent-600) 22%, transparent), transparent 70%),
+    radial-gradient(50% 40% at 50% 115%, color-mix(in srgb, var(--color-accent2-800) 40%, transparent), transparent 70%),
+    var(--color-canvas);
+}
+
+/*
+  Стеклянная панель. Под большими панелями лежит только .app-backdrop — плавные
+  радиальные градиенты, размытие которых визуально ничего не меняет. Поэтому здесь
+  нет backdrop-filter: он пересчитывался бы на каждой перерисовке панели (прокрутка,
+  ползунок плеера) и давал подтормаживания. Размытие оставлено у .glass-strong —
+  небольших всплывающих меню поверх содержимого.
+*/
+.glass {
+  background: color-mix(in srgb, var(--color-surface) 66%, transparent);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+
+/* Панель плеера: обновляется несколько раз в секунду, поэтому тоже без размытия */
+.panel-strong {
+  background: color-mix(in srgb, var(--color-surface-2) 88%, transparent);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+
+.glass-strong {
+  background: color-mix(in srgb, var(--color-surface-2) 78%, transparent);
+  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+
+.glow-accent { box-shadow: 0 0 26px -2px color-mix(in srgb, var(--color-accent-500) 75%, transparent); }
+.glow-brand { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--color-brand) 80%, transparent)); }
+
+.cover-fallback {
+  background: linear-gradient(135deg, var(--color-accent-500) 0%, var(--color-accent2-600) 55%, #1e1b4b 100%);
+}
+
+/* Ползунки плеера: круглый «бегунок» появляется при наведении */
+.lyra-range::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 9999px; background: #fff; opacity: 0; transition: opacity .15s; }
+.lyra-range:hover::-webkit-slider-thumb { opacity: 1; }
+.lyra-range::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 9999px; background: #fff; opacity: 0; }
+.lyra-range:hover::-moz-range-thumb { opacity: 1; }

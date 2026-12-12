@@ -1,0 +1,771 @@
+openapi: 3.0.3
+info:
+  title: Lyra — API музыкального стриминга
+  version: "1.0"
+  description: |
+    Публичный REST API сервиса Lyra (этап 8 первой части СРС).
+    Все запросы идут через API Gateway (Traefik) на `http://localhost:8000`.
+    Gateway проверяет JWT (`Authorization: Bearer <access_token>`), ограничивает частоту
+    запросов и передаёт сервисам user_id, роль, тариф и страну.
+
+    * Ошибки — единый формат `{"error": {"code", "message", "request_id"}}`.
+    * Запросы, которые нельзя выполнить дважды (оплата, создание релиза), принимают `Idempotency-Key`.
+    * Списки — курсорная пагинация `?limit=&cursor=`.
+    * Лимиты: 300 запросов/мин на пользователя, 10/с на подсказки поиска, 5 попыток входа/мин → `429` + `Retry-After`.
+
+    Колонка «ФТ» из таблицы 15 указана в описании каждого метода (С — слушатель, И — исполнитель/лейбл, А — администратор).
+servers:
+  - url: http://localhost:8000
+    description: API Gateway (docker compose)
+tags:
+  - { name: Auth, description: User & Auth }
+  - { name: Subscription, description: Тарифы, подписки, платежи }
+  - { name: Catalog, description: Треки, альбомы, исполнители }
+  - { name: Search }
+  - { name: Playback, description: Воспроизведение, события, офлайн }
+  - { name: Library, description: Плейлисты, лайки, подписки на исполнителей }
+  - { name: Recommendations }
+  - { name: Notification }
+  - { name: Upload, description: Релизы от лейблов и исполнителей }
+  - { name: Stats, description: Статистика и роялти }
+  - { name: Admin }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string }
+      description: Повтор с тем же ключом возвращает результат первой попытки.
+    Limit: { name: limit, in: query, schema: { type: integer, default: 50 } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+  responses:
+    Error:
+      description: Ошибка в едином формате
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: NOT_AVAILABLE_IN_REGION }
+            message: { type: string }
+            request_id: { type: string }
+    User:
+      type: object
+      properties:
+        id: { type: string, example: usr_8Hq2xK3pQa }
+        email: { type: string }
+        phone: { type: string }
+        display_name: { type: string }
+        role: { type: string, enum: [listener, artist, label, admin] }
+        country: { type: string, example: KZ }
+        plan: { type: string, enum: [free, premium] }
+        artist_id: { type: string }
+        label_id: { type: string }
+    Tokens:
+      type: object
+      properties:
+        access_token: { type: string, description: "JWT, живёт 15 минут" }
+        refresh_token: { type: string, description: "живёт 30 дней, ротируется при обновлении" }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+    Plan:
+      type: object
+      properties:
+        id: { type: string, example: premium }
+        name: { type: string }
+        tier: { type: string, enum: [free, premium] }
+        price: { type: number, example: 1990 }
+        currency: { type: string, example: KZT }
+        period_days: { type: integer }
+        features: { type: array, items: { type: string } }
+    Subscription:
+      type: object
+      properties:
+        id: { type: string }
+        plan_id: { type: string }
+        tier: { type: string }
+        status: { type: string, enum: [ACTIVE, CANCELED, EXPIRED] }
+        current_period_end: { type: string, format: date-time }
+        cancel_at_period_end: { type: boolean }
+        grace_until: { type: string, format: date-time }
+    SubscribeResult:
+      type: object
+      properties:
+        plan: { type: string }
+        payment:
+          type: object
+          properties:
+            id: { type: string }
+            status: { type: string, enum: [succeeded, failed] }
+            amount: { type: number }
+            error: { type: string }
+        subscription: { $ref: "#/components/schemas/Subscription" }
+    ArtistRef:
+      type: object
+      properties: { id: { type: string }, name: { type: string }, role: { type: string, enum: [main, feat] } }
+    Track:
+      type: object
+      properties:
+        id: { type: string, example: trk_8Hq2 }
+        title: { type: string }
+        position: { type: integer }
+        explicit: { type: boolean }
+        duration_ms: { type: integer }
+        isrc: { type: string }
+        plays: { type: integer, description: "быстрый счётчик (Redis), может отставать на секунды" }
+        available: { type: boolean }
+        countries: { type: array, items: { type: string } }
+        album:
+          type: object
+          properties: { id: { type: string }, title: { type: string }, cover_url: { type: string }, release_date: { type: string } }
+        artists: { type: array, items: { $ref: "#/components/schemas/ArtistRef" } }
+    Album:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        type: { type: string, enum: [album, single, ep] }
+        release_date: { type: string, format: date }
+        cover_url: { type: string }
+        genre: { type: string }
+        artist: { $ref: "#/components/schemas/ArtistRef" }
+        label_id: { type: string }
+        label_name: { type: string }
+        tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+    Playlist:
+      type: object
+      properties:
+        id: { type: string, example: pl_77 }
+        title: { type: string }
+        description: { type: string }
+        is_public: { type: boolean }
+        owner_id: { type: string }
+        updated_at: { type: string, format: date-time }
+    PlaylistEntry:
+      type: object
+      properties:
+        entry_id: { type: string, example: e_12 }
+        position: { type: number, example: 3.5, description: "дробная позиция" }
+        track: { $ref: "#/components/schemas/Track" }
+    PlaybackSession:
+      type: object
+      properties:
+        session_id: { type: string, example: ps_93fa }
+        manifest_url: { type: string, description: "подписанная ссылка на HLS-манифест в CDN, живёт ≤ 1 ч" }
+        expires_at: { type: string, format: date-time }
+        qualities: { type: array, items: { type: integer }, example: [96, 160, 320] }
+        start_quality: { type: integer }
+        start_position_ms: { type: integer }
+        duration_ms: { type: integer }
+        device_key: { type: string, description: "ключ HMAC для подписи пачек событий" }
+        ads: { type: boolean }
+    PlayEvent:
+      type: object
+      required: [event_id, type, track_id]
+      properties:
+        event_id: { type: string, description: "уникален; по нему отбрасываются повторы" }
+        type: { type: string, enum: [start, counted, skip, end] }
+        track_id: { type: string }
+        session_id: { type: string }
+        ts: { type: string, format: date-time }
+        played_ms: { type: integer }
+        ttfa_ms: { type: integer }
+        buffer_ms: { type: integer }
+        offline: { type: boolean }
+    PlayerState:
+      type: object
+      properties:
+        track_id: { type: string }
+        position_ms: { type: integer }
+        is_playing: { type: boolean }
+        device_id: { type: string }
+        device_name: { type: string }
+        queue: { type: array, items: { type: string } }
+        updated_at: { type: string, format: date-time }
+    Release:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        type: { type: string }
+        release_date: { type: string, format: date }
+        genre: { type: string }
+        status: { type: string, enum: [draft, moderation, approved, rejected, published] }
+        cover_url: { type: string }
+        tracks:
+          type: array
+          items:
+            type: object
+            properties:
+              track_id: { type: string }
+              title: { type: string }
+              position: { type: integer }
+              isrc: { type: string }
+              media_status: { type: string, enum: [none, uploaded, ready, failed] }
+    ReleaseIn:
+      type: object
+      required: [title, release_date]
+      properties:
+        title: { type: string }
+        type: { type: string, enum: [album, single, ep] }
+        release_date: { type: string, format: date }
+        genre: { type: string }
+        artist_name: { type: string, description: "для лейбла" }
+        tracks:
+          type: array
+          items:
+            type: object
+            properties:
+              title: { type: string }
+              isrc: { type: string }
+              explicit: { type: boolean }
+              countries: { type: array, items: { type: string } }
+              feat: { type: array, items: { type: string } }
+
+security:
+  - bearer: []
+
+paths:
+  # ───────── Auth ─────────
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Регистрация по email или телефону (С1)
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                email: { type: string }
+                phone: { type: string }
+                password: { type: string, minLength: 8 }
+                display_name: { type: string }
+                country: { type: string, example: KZ }
+                role: { type: string, enum: [listener, artist, label], default: listener }
+                artist_name: { type: string }
+                label_name: { type: string }
+      responses:
+        "201": { description: Создан, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/auth/token:
+    post:
+      tags: [Auth]
+      summary: Вход и обновление пары токенов (С1)
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grant_type: { type: string, enum: [password, refresh_token] }
+                login: { type: string }
+                password: { type: string }
+                refresh_token: { type: string }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { description: ACCOUNT_BLOCKED, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { description: Превышен лимит попыток входа (Retry-After) }
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Отозвать refresh-токен
+      security: []
+      requestBody: { content: { application/json: { schema: { type: object, properties: { refresh_token: { type: string } } } } } }
+      responses: { "204": { description: OK } }
+  /v1/me:
+    get:
+      tags: [Auth]
+      summary: Профиль текущего пользователя
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  # ───────── Subscription ─────────
+  /v1/plans:
+    get:
+      tags: [Subscription]
+      summary: Список тарифов
+      security: []
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Plan" } } } } } }
+  /v1/subscriptions:
+    post:
+      tags: [Subscription]
+      summary: Оформить подписку; обязателен Idempotency-Key (С1)
+      description: |
+        Списание выполняет внешний платёжный шлюз (локально — сервис payment-mock).
+        `payment_method`: `mock_ok` — успех, `mock_decline` — отказ банка, `mock_unavailable` — шлюз недоступен.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                plan_id: { type: string, example: premium }
+                payment_method: { type: string, example: mock_ok }
+      responses:
+        "201": { description: Оплачено, content: { application/json: { schema: { $ref: "#/components/schemas/SubscribeResult" } } } }
+        "200": { description: Повтор с тем же ключом — результат первой попытки, content: { application/json: { schema: { $ref: "#/components/schemas/SubscribeResult" } } } }
+        "402": { description: Платёж отклонён, content: { application/json: { schema: { $ref: "#/components/schemas/SubscribeResult" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/me/subscription:
+    get:
+      tags: [Subscription]
+      summary: Текущий тариф и подписка
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { plan: { type: string }, subscription: { $ref: "#/components/schemas/Subscription" } } } } } }
+    delete:
+      tags: [Subscription]
+      summary: Отменить продление (премиум действует до конца периода)
+      responses:
+        "200": { description: OK }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/me/subscription/payments:
+    get:
+      tags: [Subscription]
+      summary: История платежей
+      responses: { "200": { description: OK } }
+  /v1/admin/plans/{plan_id}:
+    put:
+      tags: [Admin]
+      summary: Изменить цену и условия тарифа (А2)
+      parameters: [{ name: plan_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                price: { type: number }
+                period_days: { type: integer }
+                features: { type: array, items: { type: string } }
+                active: { type: boolean }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Plan" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+
+  # ───────── Search & Catalog ─────────
+  /v1/search:
+    get:
+      tags: [Search]
+      summary: Поиск с опечатками, транслитерацией и раскладкой (С2)
+      security: []
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string }, example: kino }
+        - { name: type, in: query, schema: { type: string }, example: "track,artist", description: "track, album, artist через запятую" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  variants: { type: array, items: { type: string }, description: "варианты запроса: раскладка, транслит" }
+                  tracks: { type: array, items: { type: object } }
+                  albums: { type: array, items: { type: object } }
+                  artists: { type: array, items: { type: object } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/search/suggest:
+    get:
+      tags: [Search]
+      summary: Подсказки поиска (лимит 10/с)
+      security: []
+      parameters: [{ name: q, in: query, schema: { type: string } }]
+      responses: { "200": { description: OK } }
+  /v1/tracks:
+    get:
+      tags: [Catalog]
+      summary: Несколько карточек треков по id
+      security: []
+      parameters: [{ name: ids, in: query, schema: { type: string }, description: "id через запятую" }]
+      responses: { "200": { description: OK } }
+  /v1/tracks/{track_id}:
+    get:
+      tags: [Catalog]
+      summary: Карточка трека со счётчиком прослушиваний (С2)
+      security: []
+      parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Track" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/tracks/{track_id}/lyrics:
+    get:
+      tags: [Catalog]
+      summary: Текст песни
+      security: []
+      parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK }, "404": { $ref: "#/components/responses/Error" } }
+  /v1/tracks/{track_id}/similar:
+    get:
+      tags: [Recommendations]
+      summary: Похожие треки (С7)
+      security: []
+      parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK } }
+  /v1/albums/{album_id}:
+    get:
+      tags: [Catalog]
+      summary: Альбом с треками
+      security: []
+      parameters: [{ name: album_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Album" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/artists:
+    get:
+      tags: [Catalog]
+      summary: Список исполнителей
+      security: []
+      responses: { "200": { description: OK } }
+  /v1/artists/{artist_id}:
+    get:
+      tags: [Catalog]
+      summary: Исполнитель и дискография
+      security: []
+      parameters: [{ name: artist_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK }, "404": { $ref: "#/components/responses/Error" } }
+  /v1/genres:
+    get:
+      tags: [Catalog]
+      summary: Жанры каталога
+      security: []
+      responses: { "200": { description: OK } }
+
+  # ───────── Playback ─────────
+  /v1/playback/sessions:
+    post:
+      tags: [Playback]
+      summary: Проверить подписку и права по стране, выдать подписанную ссылку на HLS (С3)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id, device_id]
+              properties:
+                track_id: { type: string, example: trk_8Hq2 }
+                device_id: { type: string, example: dev_ios_51 }
+                network: { type: string, enum: [wifi, cellular, unknown] }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PlaybackSession" } } } }
+        "403": { description: NOT_AVAILABLE_IN_REGION, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/playback/events:
+    post:
+      tags: [Playback]
+      summary: Принять пачку событий прослушивания; ответ 202 (С3, этап 5)
+      description: Тело подписывается ключом устройства (`device_key` из сессии) — HMAC-SHA256 в hex.
+      parameters:
+        - { name: X-Request-Signature, in: header, required: true, schema: { type: string }, example: "hmac-sha256=9f86d0..." }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_id: { type: string }
+                events: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/PlayEvent" } }
+      responses:
+        "202": { description: Принято в Kafka, ещё не посчитано, content: { application/json: { schema: { type: object, properties: { accepted: { type: integer } } } } } }
+        "401": { description: BAD_SIGNATURE, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/offline/licenses:
+    post:
+      tags: [Playback]
+      summary: Выдать ключ DRM для скачанного трека — только по подписке (С4)
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { track_id: { type: string }, device_id: { type: string } } } } }
+      responses:
+        "200": { description: Лицензия }
+        "403": { description: SUBSCRIPTION_REQUIRED / NOT_AVAILABLE_IN_REGION, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/offline/licenses/check:
+    post:
+      tags: [Playback]
+      summary: Перепроверка офлайн-лицензий при выходе в сеть
+      responses: { "200": { description: OK } }
+  /v1/me/player:
+    get:
+      tags: [Playback]
+      summary: Что играет и с какой секунды (С9)
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PlayerState" } } } } }
+    put:
+      tags: [Playback]
+      summary: Сохранить состояние плеера для продолжения на другом устройстве (С9)
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/PlayerState" } } } }
+      responses: { "200": { description: OK } }
+
+  # ───────── Library ─────────
+  /v1/playlists:
+    post:
+      tags: [Library]
+      summary: Создать плейлист (С5)
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { title: { type: string }, description: { type: string }, is_public: { type: boolean } } } } }
+      responses: { "201": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Playlist" } } } } }
+  /v1/me/playlists:
+    get:
+      tags: [Library]
+      summary: Мои плейлисты
+      responses: { "200": { description: OK } }
+  /v1/playlists/{playlist_id}:
+    parameters: [{ name: playlist_id, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [Library]
+      summary: Плейлист с треками постранично (С5)
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: "#/components/schemas/Playlist" }
+                  tracks: { type: array, items: { $ref: "#/components/schemas/PlaylistEntry" } }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Library]
+      summary: Изменить название, описание, видимость
+      responses: { "200": { description: OK }, "403": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Library]
+      summary: Удалить плейлист
+      responses: { "204": { description: OK } }
+  /v1/playlists/{playlist_id}/tracks:
+    patch:
+      tags: [Library]
+      summary: Добавить, удалить или переставить треки (С5)
+      parameters: [{ name: playlist_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ops:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      op: { type: string, enum: [add, remove, move] }
+                      entry_id: { type: string }
+                      track_id: { type: string }
+                      position: { type: number }
+                      after: { type: string }
+            example:
+              ops:
+                - { op: move, entry_id: e_12, position: 3.5 }
+                - { op: add, track_id: trk_8Hq2, position: 10 }
+                - { op: remove, entry_id: e_40 }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { playlist_id: { type: string }, updated_at: { type: string } } } } } }
+  /v1/playlists/{playlist_id}/share-link:
+    post:
+      tags: [Library]
+      summary: Получить ссылку, чтобы поделиться плейлистом (С5)
+      parameters: [{ name: playlist_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { type: object, properties: { token: { type: string }, url: { type: string } } } } } } }
+  /v1/shared/{token}:
+    get:
+      tags: [Library]
+      summary: Открыть плейлист по ссылке
+      security: []
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK }, "404": { $ref: "#/components/responses/Error" } }
+  /v1/me/likes:
+    get:
+      tags: [Library]
+      summary: Коллекция лайкнутых треков
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses: { "200": { description: OK } }
+  /v1/me/likes/{track_id}:
+    parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+    put: { tags: [Library], summary: Поставить лайк — идемпотентно (С6), responses: { "204": { description: OK } } }
+    delete: { tags: [Library], summary: Снять лайк (С6), responses: { "204": { description: OK } } }
+  /v1/me/follows:
+    get:
+      tags: [Library]
+      summary: Исполнители, на которых я подписан
+      responses: { "200": { description: OK } }
+  /v1/me/follows/{artist_id}:
+    parameters: [{ name: artist_id, in: path, required: true, schema: { type: string } }]
+    put: { tags: [Library], summary: Подписаться на исполнителя (С8), responses: { "204": { description: OK } } }
+    delete: { tags: [Library], summary: Отписаться (С8), responses: { "204": { description: OK } } }
+
+  # ───────── Recommendations & Notification ─────────
+  /v1/me/home:
+    get:
+      tags: [Recommendations]
+      summary: Готовые подборки для главной — «Мой микс», новинки (С7)
+      responses: { "200": { description: OK } }
+  /v1/me/devices:
+    post:
+      tags: [Notification]
+      summary: Зарегистрировать устройство для push-уведомлений (С8)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { device_id: { type: string }, platform: { type: string }, push_token: { type: string } } } } } }
+      responses: { "200": { description: OK } }
+    get:
+      tags: [Notification]
+      summary: Мои устройства
+      responses: { "200": { description: OK } }
+  /v1/me/notifications:
+    get:
+      tags: [Notification]
+      summary: Уведомления о новых релизах
+      responses: { "200": { description: OK } }
+
+  # ───────── Upload ─────────
+  /v1/releases:
+    get:
+      tags: [Upload]
+      summary: Мои релизы
+      responses: { "200": { description: OK } }
+    post:
+      tags: [Upload]
+      summary: Создать черновик релиза — метаданные и дата выхода (И1)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseIn" } } } }
+      responses:
+        "201": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Release" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/releases/{release_id}:
+    parameters: [{ name: release_id, in: path, required: true, schema: { type: string } }]
+    get: { tags: [Upload], summary: Релиз, responses: { "200": { description: OK } } }
+    patch: { tags: [Upload], summary: Изменить черновик, responses: { "200": { description: OK } } }
+    delete: { tags: [Upload], summary: Удалить черновик, responses: { "204": { description: OK } } }
+  /v1/releases/{release_id}/files:
+    post:
+      tags: [Upload]
+      summary: Подписанная ссылка для загрузки файла прямо в S3 (И1)
+      parameters: [{ name: release_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: { type: string, enum: [audio, cover] }
+                track_id: { type: string }
+                filename: { type: string, example: track.flac }
+      responses: { "200": { description: OK, content: { application/json: { schema: { type: object, properties: { upload_url: { type: string }, key: { type: string } } } } } } }
+  /v1/releases/{release_id}/submit:
+    post:
+      tags: [Upload]
+      summary: Отправить релиз на модерацию (И1)
+      parameters: [{ name: release_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "202": { description: Отправлен }
+        "422": { description: RELEASE_INCOMPLETE — нет аудио/обложки, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  # ───────── Stats & Royalties ─────────
+  /v1/artists/{artist_id}/stats:
+    get:
+      tags: [Stats]
+      summary: Статистика по трекам, странам и дням (И2)
+      parameters:
+        - { name: artist_id, in: path, required: true, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: group_by, in: query, schema: { type: string, enum: [day, country, track] } }
+      responses: { "200": { description: OK }, "403": { $ref: "#/components/responses/Error" } }
+  /v1/labels/{label_id}/stats:
+    get:
+      tags: [Stats]
+      summary: Статистика лейбла
+      parameters: [{ name: label_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK } }
+  /v1/labels/{label_id}/royalty-statements:
+    get:
+      tags: [Stats]
+      summary: Ежемесячный отчёт по роялти (И3)
+      parameters:
+        - { name: label_id, in: path, required: true, schema: { type: string } }
+        - { name: month, in: query, schema: { type: string, example: "2026-09" } }
+      responses: { "200": { description: OK }, "403": { $ref: "#/components/responses/Error" } }
+
+  # ───────── Admin ─────────
+  /v1/admin/moderation/releases:
+    get:
+      tags: [Admin]
+      summary: Очередь релизов на проверку (А1)
+      parameters: [{ name: status, in: query, schema: { type: string, enum: [pending, approved, rejected, published] } }]
+      responses: { "200": { description: OK }, "403": { $ref: "#/components/responses/Error" } }
+  /v1/admin/releases/{release_id}/decision:
+    post:
+      tags: [Admin]
+      summary: Одобрить или отклонить релиз с причиной (А1)
+      parameters: [{ name: release_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { decision: { type: string, enum: [approve, reject] }, reason: { type: string } } } } }
+      responses: { "200": { description: OK } }
+  /v1/admin/tracks/{track_id}/territories:
+    put:
+      tags: [Admin]
+      summary: Задать страны, где трек доступен по лицензии (А2)
+      parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { countries: { type: array, items: { type: string }, example: [KZ, RU] } } } } }
+      responses: { "200": { description: OK } }
+  /v1/admin/tracks/{track_id}:
+    delete:
+      tags: [Admin]
+      summary: Снять трек по требованию правообладателя (событие track.removed)
+      parameters: [{ name: track_id, in: path, required: true, schema: { type: string } }]
+      responses: { "204": { description: OK } }
+  /v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: Список пользователей
+      responses: { "200": { description: OK } }
+  /v1/admin/users/{user_id}/block:
+    parameters: [{ name: user_id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [Admin]
+      summary: Заблокировать аккаунт за накрутку (А3)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: string } } } } } }
+      responses: { "200": { description: OK } }
+    delete:
+      tags: [Admin]
+      summary: Разблокировать
+      responses: { "200": { description: OK } }
+  /v1/admin/fraud:
+    get:
+      tags: [Admin]
+      summary: Подозрительные прослушивания, отсеянные антифродом (А3)
+      responses: { "200": { description: OK } }
+  /v1/admin/royalties/generate:
+    post:
+      tags: [Admin]
+      summary: Построить отчёты по роялти сейчас (обычно — раз в месяц автоматически)
+      responses: { "200": { description: OK } }
+  /v1/admin/recommendations/rebuild:
+    post:
+      tags: [Admin]
+      summary: Пересчитать подборки сейчас (обычно — пакетно ночью)
+      responses: { "200": { description: OK } }

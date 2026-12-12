@@ -1,0 +1,7 @@
+client
+seed
+docs
+infra
+**/node_modules
+.git
+*.md

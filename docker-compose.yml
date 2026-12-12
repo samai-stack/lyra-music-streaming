@@ -1,0 +1,369 @@
+# Lyra вЂ” РІСЃСЏ СЃРёСЃС‚РµРјР° РѕРґРЅРѕР№ РєРѕРјР°РЅРґРѕР№: docker compose up -d --build
+# Р›РѕРєР°Р»СЊРЅС‹Рµ Р°РЅР°Р»РѕРіРё РёР· РґРѕРєСѓРјРµРЅС‚Р°: S3 в†’ MinIO, CDN в†’ nginx, Kafka в†’ Redpanda,
+# Cassandra в†’ ScyllaDB, OpenSearch в†’ Meilisearch, Kubernetes в†’ Docker Compose.
+name: lyra
+
+x-go: &go
+  build: &gobuild
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  environment: &goenv
+    JWT_SECRET: ${JWT_SECRET}
+    REDIS_ADDR: redis:6379
+    KAFKA_BROKERS: redpanda:9092
+  depends_on: &godeps
+    redis: { condition: service_healthy }
+    redpanda-init: { condition: service_completed_successfully }
+
+services:
+  # в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ РҐСЂР°РЅРёР»РёС‰Р° Рё Р±СЂРѕРєРµСЂ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lyra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lyra"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 30
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    restart: unless-stopped
+    command:
+      - redpanda start
+      - --mode dev-container
+      - --smp 1
+      - --memory 1G
+      - --kafka-addr PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092
+    volumes: [redpandadata:/var/lib/redpanda/data]
+    ports: ["19092:19092"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      retries: 40
+
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    entrypoint: ["/bin/sh", "/topics.sh"]
+    volumes: ["./infra/redpanda/topics.sh:/topics.sh:ro"]
+    depends_on:
+      redpanda: { condition: service_healthy }
+
+  minio:
+    image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372  # СЃР±РѕСЂРєР° MinIO РѕС‚ СЃРѕРѕР±С‰РµСЃС‚РІР°: РѕС„РёС†РёР°Р»СЊРЅС‹Рµ РѕР±СЂР°Р·С‹ Р±РѕР»СЊС€Рµ РЅРµ РїСѓР±Р»РёРєСѓСЋС‚СЃСЏ
+    restart: unless-stopped
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_NOTIFY_KAFKA_ENABLE_PRIMARY: "on"
+      MINIO_NOTIFY_KAFKA_BROKERS_PRIMARY: redpanda:9092
+      MINIO_NOTIFY_KAFKA_TOPIC_PRIMARY: minio.events
+    volumes: [miniodata:/data]
+    ports: ["9000:9000", "9001:9001"]
+    depends_on:
+      redpanda-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 30
+
+  minio-init:
+    image: pgsty/mc@sha256:b532278b7a3747dbab6fe45eebb40a653efa704e6758e24e9d9ec54fc96c1800
+    entrypoint: ["/bin/sh", "/init.sh"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes: ["./infra/minio/init.sh:/init.sh:ro", "./infra/minio/policy-hls.json:/policy-hls.json:ro"]
+    depends_on:
+      minio: { condition: service_healthy }
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: lyra
+      CLICKHOUSE_PASSWORD: ${POSTGRES_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - ./infra/clickhouse/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    ports: ["8123:8123"]
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      retries: 30
+
+  scylla:
+    image: scylladb/scylla:6.1
+    restart: unless-stopped
+    command: --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1 --api-address 0.0.0.0
+    volumes: [scylladata:/var/lib/scylla]
+    ports: ["9042:9042"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' >/dev/null 2>&1"]
+      interval: 10s
+      retries: 40
+      start_period: 30s
+
+  scylla-init:
+    image: scylladb/scylla:6.1
+    entrypoint: ["cqlsh", "scylla", "-f", "/schema.cql"]
+    volumes: ["./infra/scylla/schema.cql:/schema.cql:ro"]
+    depends_on:
+      scylla: { condition: service_healthy }
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.10
+    restart: unless-stopped
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_ENV: development
+    volumes: [meilidata:/meili_data]
+    ports: ["7700:7700"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:7700/health || exit 1"]
+      interval: 5s
+      retries: 30
+
+  # в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ Edge: CDN Рё API Gateway в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  cdn:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    environment:
+      CDN_SECRET: ${CDN_SECRET}
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+    volumes: ["./infra/cdn/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro"]
+    ports: ["8088:80"]
+    # С„РёРєСЃРёСЂРѕРІР°РЅРЅС‹Р№ Р°РґСЂРµСЃ: С‚РѕР»СЊРєРѕ СЃ РЅРµРіРѕ MinIO РѕС‚РґР°С‘С‚ СЃРµРіРјРµРЅС‚С‹ HLS (infra/minio/policy-hls.json)
+    networks:
+      default: { ipv4_address: 172.31.77.10 }
+    depends_on:
+      minio-init: { condition: service_completed_successfully }
+
+  gateway:
+    image: traefik:v3.1
+    restart: unless-stopped
+    command: ["--configFile=/etc/traefik/traefik.yml"]
+    volumes: ["./infra/traefik:/etc/traefik:ro"]
+    ports: ["8000:8000", "8081:8080"]
+    depends_on:
+      auth: { condition: service_healthy }
+
+  # в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ РЎРµСЂРІРёСЃС‹ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  auth:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: auth } }
+    environment:
+      <<: *goenv
+      PG_DSN: postgres://lyra:${POSTGRES_PASSWORD}@postgres:5432/users?sslmode=disable
+      SUBSCRIPTION_URL: http://subscription:8080
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    depends_on:
+      <<: *godeps
+      postgres: { condition: service_healthy }
+
+  subscription:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: subscription } }
+    environment:
+      <<: *goenv
+      PG_DSN: postgres://lyra:${POSTGRES_PASSWORD}@postgres:5432/billing?sslmode=disable
+      PAYMENT_GATEWAY_URL: http://payment-mock:8080
+    depends_on:
+      <<: *godeps
+      postgres: { condition: service_healthy }
+      payment-mock: { condition: service_healthy }
+
+  # Имитация внешнего платёжного шлюза (в архитектуре — внешний провайдер, PCI DSS).
+  payment-mock:
+    build: { <<: *gobuild, args: { SERVICE: payment-mock } }
+    restart: unless-stopped
+    ports: ["8089:8080"]
+
+  catalog:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: catalog } }
+    environment:
+      <<: *goenv
+      PG_DSN: postgres://lyra:${POSTGRES_PASSWORD}@postgres:5432/catalog?sslmode=disable
+      GRPC_ADDR: ":9090"
+      PUBLIC_CDN: ${PUBLIC_CDN}
+      CDN_INTERNAL: http://cdn
+    depends_on:
+      <<: *godeps
+      postgres: { condition: service_healthy }
+
+  search:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: search } }
+    environment:
+      <<: *goenv
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
+    depends_on:
+      <<: *godeps
+      meilisearch: { condition: service_healthy }
+
+  playback:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: playback } }
+    environment:
+      <<: *goenv
+      CATALOG_GRPC: catalog:9090
+      PUBLIC_CDN: ${PUBLIC_CDN}
+      CDN_SECRET: ${CDN_SECRET}
+      OFFLINE_KEY_SECRET: ${OFFLINE_KEY_SECRET}
+    depends_on:
+      <<: *godeps
+      catalog: { condition: service_healthy }
+
+  library:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: library } }
+    environment:
+      <<: *goenv
+      SCYLLA_HOSTS: scylla
+      PUBLIC_WEB: ${PUBLIC_WEB}
+    depends_on:
+      <<: *godeps
+      scylla-init: { condition: service_completed_successfully }
+
+  recommendations:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: recommendations } }
+    environment:
+      <<: *goenv
+      SCYLLA_HOSTS: scylla
+      RECS_INTERVAL: ${RECS_INTERVAL}
+    depends_on:
+      <<: *godeps
+      scylla-init: { condition: service_completed_successfully }
+
+  upload:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: upload } }
+    environment:
+      <<: *goenv
+      PG_DSN: postgres://lyra:${POSTGRES_PASSWORD}@postgres:5432/uploads?sslmode=disable
+      S3_ENDPOINT: minio:9000
+      S3_PUBLIC_ENDPOINT: ${PUBLIC_S3}
+      AUTH_URL: http://auth:8080
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      PUBLIC_CDN: ${PUBLIC_CDN}
+    depends_on:
+      <<: *godeps
+      postgres: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+
+  transcoder:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: transcoder } }
+    environment:
+      <<: *goenv
+      S3_ENDPOINT: minio:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      WORKERS: "2"
+    depends_on:
+      <<: *godeps
+      minio-init: { condition: service_completed_successfully }
+
+  stream-processor:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: stream-processor } }
+    environment:
+      <<: *goenv
+      CLICKHOUSE_ADDR: clickhouse:9000
+      CLICKHOUSE_USER: lyra
+      CLICKHOUSE_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      <<: *godeps
+      clickhouse: { condition: service_healthy }
+
+  stats:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: stats } }
+    environment:
+      <<: *goenv
+      PG_DSN: postgres://lyra:${POSTGRES_PASSWORD}@postgres:5432/royalties?sslmode=disable
+      CLICKHOUSE_ADDR: clickhouse:9000
+      CLICKHOUSE_USER: lyra
+      CLICKHOUSE_PASSWORD: ${POSTGRES_PASSWORD}
+      CATALOG_URL: http://catalog:8080
+    depends_on:
+      <<: *godeps
+      postgres: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+
+  notification:
+    <<: *go
+    build: { <<: *gobuild, args: { SERVICE: notification } }
+    environment:
+      <<: *goenv
+      LIBRARY_URL: http://library:8080
+
+
+  # Документация API (OpenAPI 3): http://localhost:8082
+  swagger:
+    image: swaggerapi/swagger-ui:v5.17.14
+    restart: unless-stopped
+    environment:
+      SWAGGER_JSON: /spec/openapi.yaml
+    volumes: ["./docs/openapi.yaml:/spec/openapi.yaml:ro"]
+    ports: ["8082:8080"]
+
+  # в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ РњРѕРЅРёС‚РѕСЂРёРЅРі (РїРѕ Р¶РµР»Р°РЅРёСЋ): docker compose --profile monitoring up -d в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: [monitoring]
+    volumes: ["./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    profiles: [monitoring]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./infra/monitoring/grafana:/etc/grafana/provisioning:ro
+    ports: ["3000:3000"]
+
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 172.31.77.0/24, ip_range: 172.31.77.128/25 }]
+
+volumes:
+  pgdata:
+  redisdata:
+  redpandadata:
+  miniodata:
+  chdata:
+  scylladata:
+  meilidata:

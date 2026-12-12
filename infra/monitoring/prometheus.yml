@@ -1,0 +1,23 @@
+# Метрики из NFR (этап 7.3): время до первого звука, доля буферизации, задержка событий
+# в Kafka, ошибки выдачи ссылок, p95 API, состояние circuit breaker; доступность сервисов.
+# Каждый Go-сервис отдаёт /metrics на внутреннем порту 8080 (наружу через Gateway не виден).
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: services
+    static_configs:
+      - targets:
+          - auth:8080
+          - subscription:8080
+          - catalog:8080
+          - search:8080
+          - playback:8080
+          - library:8080
+          - recommendations:8080
+          - upload:8080
+          - stats:8080
+          - notification:8080
+  - job_name: stream-processor
+    static_configs: [{ targets: ["stream-processor:8080"] }]
+  - job_name: traefik
+    static_configs: [{ targets: ["gateway:8080"] }]

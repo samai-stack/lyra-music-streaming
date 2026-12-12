@@ -1,0 +1,24 @@
+{
+  "label": {
+    "email": "demo-label@lyra.local",
+    "password": "demo-label-2026",
+    "display_name": "Lyra Demo Records",
+    "role": "label",
+    "label_name": "Lyra Demo Records",
+    "country": "KZ"
+  },
+  "listener": {
+    "email": "demo-listener@lyra.local",
+    "password": "demo-listener-2026",
+    "display_name": "Демо слушатель",
+    "role": "listener",
+    "country": "KZ"
+  },
+  "premium": {
+    "email": "demo-premium@lyra.local",
+    "password": "demo-premium-2026",
+    "display_name": "Демо премиум",
+    "role": "listener",
+    "country": "KZ"
+  }
+}
