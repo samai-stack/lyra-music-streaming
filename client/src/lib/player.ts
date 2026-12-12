@@ -421,7 +421,41 @@ if (audio) {
   audio.addEventListener("pause", () => {
     // пауза пользователя во время буферизации — дальше это уже не ожидание сети
     if (stallAt) { bufferMs += performance.now() - stallAt; stallAt = 0; }
+    // паузу могли поставить не кнопкой на сайте, а с наушников, клавиатуры или из системы:
+    // кнопка плеера должна показать реальное состояние
+    if (usePlayer.getState().playing) {
+      usePlayer.setState({ playing: false });
+      void syncRemote();
+    }
   });
+
+  // Media Session: кнопки наушников и медиаклавиши управляют плеером, а система
+  // показывает название трека и обложку.
+  if ("mediaSession" in navigator) {
+    const ms = navigator.mediaSession;
+    const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+      ["play", () => { if (audio.paused) usePlayer.getState().toggle(); }],
+      ["pause", () => { if (!audio.paused) usePlayer.getState().toggle(); }],
+      ["nexttrack", () => usePlayer.getState().next()],
+      ["previoustrack", () => usePlayer.getState().prev()],
+      ["seekto", (d) => { if (d.seekTime != null) usePlayer.getState().seek(d.seekTime * 1000); }],
+    ];
+    for (const [action, fn] of handlers) {
+      try { ms.setActionHandler(action, fn); } catch { /* действие не поддерживается браузером */ }
+    }
+    usePlayer.subscribe((st, prev) => {
+      const t = st.queue[st.index];
+      if (t && (t !== prev.queue[prev.index])) {
+        ms.metadata = new MediaMetadata({
+          title: t.title,
+          artist: t.artists.map((a) => a.name).join(", "),
+          album: t.albumTitle,
+          artwork: t.cover ? [{ src: t.cover, sizes: "512x512" }] : [],
+        });
+      }
+      if (st.playing !== prev.playing) ms.playbackState = st.playing ? "playing" : "paused";
+    });
+  }
 }
 
 // ───────── Продолжение на другом устройстве (/v1/me/player) ─────────
