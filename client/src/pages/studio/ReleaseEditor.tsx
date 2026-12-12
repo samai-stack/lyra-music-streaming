@@ -2,11 +2,12 @@
 // хранилище по presigned-ссылке → отправка на модерацию. Перекодирование в HLS
 // идёт в фоне, статус каждого трека обновляется сам.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, CheckCircle2, ImagePlus, Loader2, Plus, Send, Trash2, Upload, XCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, FileText, ImagePlus, Loader2, Plus, Send, Trash2, Upload, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Badge, Button, Cover, ErrorBox, Field, Input, Loading, PageHeader, Select } from "../../components/ui";
-import { api } from "../../lib/api";
+import { Badge, Button, Cover, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Textarea } from "../../components/ui";
+import { api, ApiError } from "../../lib/api";
+import { useLyrics, type Lyrics } from "../../lib/lyrics";
 import { date, duration, releaseType } from "../../lib/format";
 import { toast, toastError } from "../../lib/toast";
 import type { Release, ReleaseTrack } from "../../lib/types";
@@ -38,6 +39,50 @@ function MediaStatus({ t, progress }: { t?: ReleaseTrack; progress?: number }) {
   return <span className="flex items-center gap-1 text-xs text-red-300" title={t.media_error}><XCircle className="h-3 w-3" />ошибка: {t.media_error}</span>;
 }
 
+/** Текст из ответа API обратно в LRC, чтобы его можно было править. */
+function toLrc(l: Lyrics): string {
+  if (!l.synced) return l.lines.map((x) => x.text).join("\n");
+  const ts = (ms: number) => {
+    const m = Math.floor(ms / 60000), s = Math.floor((ms % 60000) / 1000), cs = Math.floor((ms % 1000) / 10);
+    return `[${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}]`;
+  };
+  return l.lines.map((x) => (x.t_ms >= 0 ? ts(x.t_ms) + " " : "") + x.text).join("\n");
+}
+
+/** Окно «Текст песни»: обычный текст или LRC с метками [мм:сс.xx] для подсветки строк. */
+function LyricsDialog({ trackId, title, onClose }: { trackId: string; title: string; onClose(): void }) {
+  const qc = useQueryClient();
+  const cur = useLyrics(trackId);
+  const [text, setText] = useState<string>();
+  useEffect(() => { if (text === undefined && !cur.isLoading) setText(cur.data ? toLrc(cur.data) : ""); }, [cur.isLoading, cur.data, text]);
+  const save = useMutation({
+    mutationFn: () => api<Lyrics | undefined>(`/v1/tracks/${trackId}/lyrics`, { method: "PUT", body: { text: text ?? "" } }),
+    onSuccess: (r) => {
+      qc.setQueryData(["lyrics", trackId], r ?? null);
+      toast(text?.trim() ? (r?.synced ? "Текст сохранён, строки будут подсвечиваться" : "Текст сохранён") : "Текст удалён", "success");
+      onClose();
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 404) toast("Трек ещё не в каталоге: текст можно добавить после модерации", "error");
+      else toastError(e);
+    },
+  });
+  return (
+    <Modal open onClose={onClose} title={`Текст песни · ${title}`}>
+      <p className="mb-2 text-xs text-neutral-400">
+        Обычный текст или LRC: метка времени перед строкой, например <code>[00:12.50] Первая строка</code>. С метками слушатель увидит, какая строка звучит сейчас.
+      </p>
+      {text === undefined ? <Loading /> : (
+        <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={14} className="w-full font-mono text-sm" placeholder={"[00:05.00] Первая строка\n[00:09.20] Вторая строка"} />
+      )}
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="ghost" onClick={onClose}>Отмена</Button>
+        <Button onClick={() => save.mutate()} loading={save.isPending} disabled={text === undefined}>Сохранить</Button>
+      </div>
+    </Modal>
+  );
+}
+
 export function ReleaseEditor() {
   const { id } = useParams();
   const qc = useQueryClient();
@@ -53,6 +98,7 @@ export function ReleaseEditor() {
   const [tracks, setTracks] = useState<Draft[]>([]);
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [coverProgress, setCoverProgress] = useState<number>();
+  const [lyricsFor, setLyricsFor] = useState<{ id: string; title: string }>();
   const loaded = useRef(false);
 
   useEffect(() => {
@@ -163,6 +209,12 @@ export function ReleaseEditor() {
                 <span className="w-6 text-center font-bold text-neutral-400">{i + 1}</span>
                 <Input value={t.title} disabled={!editable} onChange={(e) => setT(i, { title: e.target.value })} placeholder="Название трека" className="flex-1" />
                 <MediaStatus t={server} progress={t.track_id ? progress[t.track_id] : undefined} />
+                {t.track_id && (
+                  <button type="button" onClick={() => setLyricsFor({ id: t.track_id!, title: t.title })}
+                    className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15">
+                    <FileText className="h-3.5 w-3.5" />Текст
+                  </button>
+                )}
                 {editable && (
                   <>
                     <label className="flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15">
@@ -194,6 +246,7 @@ export function ReleaseEditor() {
           <Button onClick={() => submit.mutate()} loading={submit.isPending}><Send className="h-4 w-4" />Отправить на модерацию</Button>
         </div>
       )}
+      {lyricsFor && <LyricsDialog trackId={lyricsFor.id} title={lyricsFor.title} onClose={() => setLyricsFor(undefined)} />}
     </div>
   );
 }
